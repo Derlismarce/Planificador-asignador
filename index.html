@@ -835,6 +835,10 @@ svg.leaflet-image-layer.leaflet-interactive path {
   .pop .btns{display:flex;gap:6px;flex-wrap:wrap}
   .pop input[type=password],.pop input[type=text]{width:100%;margin:3px 0}
   .pop select{width:100%;margin-bottom:6px}
+  .pop.pop-sla{width:440px}
+  .sla-badge{display:inline-block;min-width:18px;padding:0 5px;border-radius:9px;background:var(--accent);color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center;margin-left:3px}
+  .sla-item{display:flex;gap:8px;align-items:flex-start;padding:7px 2px;border-bottom:1px dashed var(--border);font-size:12.5px;line-height:1.35;cursor:pointer}
+  .sla-item input{margin-top:2px}
 
   #modal{position:fixed;inset:0;z-index:3000;display:none;align-items:center;justify-content:center;background:rgba(10,14,20,.55);padding:20px}
   #modal.on{display:flex}
@@ -886,7 +890,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
 
 <header>
   <h1>Planificador + Asignador</h1>
-  <span class="sub">v0.8.0</span> <span class="netflag off" id="netFlag">conectando…</span>
+  <span class="sub">v0.9.0</span> <span class="netflag off" id="netFlag">conectando…</span>
   <div class="modo-switch" id="tabs">
     <button data-tab="plani" class="on">Planificador</button>
     <button data-tab="asig">Asignador</button>
@@ -900,6 +904,10 @@ svg.leaflet-image-layer.leaflet-interactive path {
   <span class="wrap">
     <button class="btn ghost" id="btnDesc">Descargar ▾</button>
     <div class="pop" id="descPop" hidden></div>
+  </span>
+  <span class="wrap" data-only="plani">
+    <button class="btn ghost" id="btnSLA" title="Avisos que el Seguimiento SLA manda a redistribuir">Seguimiento SLA <span class="sla-badge" id="slaBadge" hidden></span></button>
+    <div class="pop pop-sla" id="slaPop" hidden></div>
   </span>
   <span class="wrap" data-only="plani">
     <button class="btn ghost" id="btnUsers">Contraseñas</button>
@@ -942,12 +950,30 @@ svg.leaflet-image-layer.leaflet-interactive path {
 
 <script type="module">
   import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
-  import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, createUserWithEmailAndPassword, updatePassword }
+  import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, createUserWithEmailAndPassword, updatePassword, connectAuthEmulator }
     from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
   import { initializeFirestore, getFirestore, persistentLocalCache, terminate, clearIndexedDbPersistence,
     collection, doc, setDoc, getDoc, getDocs, onSnapshot, query, orderBy, limit, writeBatch, addDoc, updateDoc, deleteDoc,
-    serverTimestamp, runTransaction }
+    serverTimestamp, runTransaction, connectFirestoreEmulator }
     from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
+
+  // Conexión con el Seguimiento SLA Ordenamiento (otro proyecto de Firebase): de ahí llegan los avisos a redistribuir.
+  // Para probar con su emulador: ?slaemu=puertoAuth-puertoFirestore en la dirección.
+  const slaConfig = {
+    apiKey: "AIzaSyDtNIP9yENsaZvwp2pT6kZlgSwO3XdcT4E",
+    authDomain: "sla-ordenamiento.firebaseapp.com",
+    projectId: "sla-ordenamiento",
+    storageBucket: "sla-ordenamiento.firebasestorage.app",
+    messagingSenderId: "973075807450",
+    appId: "1:973075807450:web:a1095d61c3b4656c8cb9e3"
+  };
+  function conectarSLA(){
+    const emu = location.search.match(/[?&]slaemu=(\d+)-(\d+)/);
+    const app = initializeApp(emu ? { apiKey:"demo", authDomain:"localhost", projectId:"demo-slaordenamiento" } : slaConfig, "sla");
+    const auth = getAuth(app), db = getFirestore(app);
+    if(emu){ connectAuthEmulator(auth, "http://127.0.0.1:" + emu[1], { disableWarnings:true }); connectFirestoreEmulator(db, "127.0.0.1", +emu[2]); }
+    return { auth, db, dominio:"slaordenamiento.local", emulador:!!emu };
+  }
 
   // Proyecto Firebase propio de esta app (separado del Planificador de Inspectores).
   // Datos en colecciones: asig_puntos, asig_inspectores, asig_log. Usuarios en "usuarios".
@@ -972,6 +998,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
       writeBatch, addDoc, updateDoc, deleteDoc, serverTimestamp, runTransaction,
       terminate, clearIndexedDbPersistence
     };
+    try { window.FB.sla = conectarSLA(); } catch (e) { console.warn("Seguimiento SLA", e); }
     window.dispatchEvent(new Event("fb-ready"));
   } catch (e) {
     window.__fbError = e && e.message ? e.message : String(e);
@@ -1846,6 +1873,7 @@ var COMUNAS_GEO={"type":"FeatureCollection","features":[{"type":"Feature","prope
     }
     if(!state.ready.p){ state.ready.p = true; if(state.puntos.length) setTimeout(fitAll, 150); }
     scheduleRender();
+    if(SLA.user) slaDevolver();
   }
   function onInspList(list){
     state.inspectores = list.map(function(d){
@@ -2660,6 +2688,7 @@ var COMUNAS_GEO={"type":"FeatureCollection","features":[{"type":"Feature","prope
     state.guideOk = { plani:false, asig:false };
     document.getElementById("login").hidden = true;
     startData(); renderAll();
+    if(state.me.rol === "planificador") slaIniciar();
   }
 
   // ---------- contraseñas (solo planificador) ----------
@@ -2698,6 +2727,124 @@ var COMUNAS_GEO={"type":"FeatureCollection","features":[{"type":"Feature","prope
     });
   }
 
+  // ---------- Seguimiento SLA: avisos a redistribuir ----------
+  // El Seguimiento SLA Ordenamiento (otro proyecto de Firebase) publica en «distribucion» los avisos que hay que volver a
+  // asignar. El planificador se conecta una vez con un usuario «Conexión Planificador» de esa página, los incorpora al mapa,
+  // y esta app le devuelve sola en qué quedó cada uno: incorporado, o asignado (inspector y plazo).
+  var SLA = { user:null, docs:[], unsub:null, sel:{}, busy:false, err:"", started:false };
+  function slaFB(){ return window.FB && window.FB.sla; }
+  function slaLater(){ setTimeout(slaRender, 0); }
+  function slaIniciar(){
+    var s = slaFB(); if(!s || SLA.started) return; SLA.started = true;
+    window.FB.onAuthStateChanged(s.auth, function(u){
+      SLA.user = u; SLA.docs = [];
+      if(SLA.unsub){ SLA.unsub(); SLA.unsub = null; }
+      if(u){
+        SLA.unsub = window.FB.onSnapshot(window.FB.collection(s.db, "distribucion"), function(q){
+          SLA.docs = q.docs.map(function(d){ var v = d.data(); v._id = d.id; return v; });
+          SLA.err = ""; slaRender(); slaDevolver();
+        }, function(e){
+          SLA.err = e && e.code === "permission-denied" ? "Ese usuario no tiene el perfil «Conexión Planificador» en el Seguimiento SLA." : "No se pudo leer: " + (e.code || e.message);
+          slaRender();
+        });
+      }
+      slaRender();
+    });
+  }
+  async function slaConectar(){
+    var s = slaFB(), u = (document.getElementById("slaUser").value || "").trim().toLowerCase(), c = document.getElementById("slaPass").value;
+    if(!u || !c){ SLA.err = "Escribí usuario y clave."; slaLater(); return; }
+    var email = u.indexOf("@") >= 0 ? u : null;
+    if(!email){ try{ var a = await window.FB.getDoc(window.FB.doc(s.db, "acceso", u)); if(a.exists() && a.data().email) email = a.data().email; }catch(e){} }
+    if(!email) email = u + "@" + s.dominio;
+    try{ await window.FB.signInWithEmailAndPassword(s.auth, email, c); SLA.err = ""; }
+    catch(e){ SLA.err = /invalid|wrong|not-found|credential/.test(e.code || "") ? "Usuario o clave incorrectos." : "No se pudo conectar: " + (e.code || e.message); slaLater(); }
+  }
+  function slaPend(){ return SLA.docs.filter(function(d){ return d.estado === "pendiente"; }); }
+  function slaRender(){
+    var b = document.getElementById("slaBadge"), n = SLA.user ? slaPend().length : 0;
+    if(b){ b.textContent = n; b.hidden = !n; }
+    var pop = document.getElementById("slaPop"); if(!pop || pop.hidden) return;
+    var s = slaFB();
+    var h = '<h4>Avisos a redistribuir · Seguimiento SLA' + (s && s.emulador ? ' (emulador)' : '') + '</h4>';
+    if(!s){ pop.innerHTML = h + '<div class="note">No se pudo cargar la conexión con el Seguimiento SLA.</div>'; return; }
+    if(!SLA.user){
+      h += '<div class="grp"><div class="note" style="margin-bottom:6px">Entrá <b>una sola vez</b> con el usuario «Conexión Planificador» que crea el administrador del Seguimiento SLA. Queda guardado en esta computadora.</div>' +
+        '<label class="note">Usuario</label><input type="text" id="slaUser" autocomplete="off" autocapitalize="none" spellcheck="false">' +
+        '<label class="note">Clave</label>' + pwField("slaPass", "off") +
+        '<button class="btn sm primary" data-act="slaIn">Conectar</button></div>';
+    } else {
+      var pend = slaPend(), tom = SLA.docs.length - pend.length;
+      if(!pend.length) h += '<div class="grp note">No hay avisos nuevos para redistribuir.</div>';
+      else {
+        h += '<div class="grp"><div class="lbl">' + pend.length + (pend.length === 1 ? ' aviso' : ' avisos') + ' para incorporar al mapa</div>';
+        pend.forEach(function(d){
+          h += '<label class="sla-item"><input type="checkbox" data-in="slaSel" data-k="' + esc(d._id) + '"' + (SLA.sel[d._id] !== false ? ' checked' : '') + '><span>' +
+            '<b>' + esc(d.aviso) + '</b> · ' + esc(d.direccion) + (d.comuna ? ' · ' + esc(d.comuna) : '') + '<br><span class="note">' + esc(d.prestacion) + '</span>' +
+            '<br><span class="note">' + esc(d.motivo) + (d.obs ? ': ' + esc(d.obs) : '') + ' (' + esc(d.pedidoPor) + ', ' + esc(d.pedidoFecha) + ')' +
+            (d.inspectorAnterior ? ' · antes: ' + esc(d.inspectorAnterior) : '') + '</span>' +
+            (d.geo ? '' : '<br><span class="note" style="color:var(--warn)">Sin ubicación: entra a la lista pero no al mapa</span>') + '</span></label>';
+        });
+        h += '<button class="btn sm primary" data-act="slaInc"' + (SLA.busy ? ' disabled' : '') + '>' + (SLA.busy ? 'Incorporando…' : 'Incorporar los marcados') + '</button>' +
+          '<div class="note" style="margin-top:6px">Si el aviso ya está en el mapa no se duplica: si estaba asignado, se libera para volver a asignarlo.</div></div>';
+      }
+      if(tom) h += '<div class="grp note">' + tom + ' ya incorporado' + (tom === 1 ? '' : 's') + '. Si se asigna, el inspector y el plazo vuelven solos al Seguimiento SLA.</div>';
+      h += '<div class="grp note">Conectado como <b>' + esc(String(SLA.user.email || "").replace(/@.*/, "").replace(/\.\d+$/, "")) + '</b> <button class="btn sm ghost" data-act="slaOut">Desconectar</button></div>';
+    }
+    if(SLA.err) h += '<div class="note" style="color:var(--bad)">' + esc(SLA.err) + '</div>';
+    keepInputs(pop, h);
+  }
+  async function slaIncorporar(){
+    var s = slaFB(), FB = window.FB;
+    var lista = slaPend().filter(function(d){ return SLA.sel[d._id] !== false; });
+    if(!lista.length){ toast("No hay avisos marcados."); return; }
+    SLA.busy = true; slaLater();
+    var H = ["PLANIFICACION","AVISO","INGRESO","DIRECCION","COMUNA","PRESTACION","RECLAMO","ORIGEN","INSPECTOR","PLAZO","Geocodificación","SEGUIMIENTO SLA"];
+    var hoy = fmtISO(isoToday()), nuevos = [], hechos = [], liberar = [], sinGeo = 0, yaEstaban = 0;
+    try{
+      lista.forEach(function(d){
+        var ex = state.puntos.find(function(p){ return norm(p.aviso) === norm(d.aviso); });
+        if(ex){
+          yaEstaban++; if(ex.insp) liberar.push(ex.id);
+          hechos.push({ d:d, id:ex.id, nota: ex.insp ? "Ya estaba en el mapa: se liberó para volver a asignarlo" : "Ya estaba en el mapa sin asignar" });
+          return;
+        }
+        var datos = { PLANIFICACION:hoy, AVISO:d.aviso, INGRESO:d.fechaAviso || "", DIRECCION:d.direccion || "", COMUNA:d.comuna || "", PRESTACION:d.prestacion || "",
+          RECLAMO:d.reclamo || "", ORIGEN:d.origen || "", INSPECTOR:"", PLAZO:"", "Geocodificación":d.geo || "",
+          "SEGUIMIENTO SLA": (d.motivo || "") + (d.obs ? ": " + d.obs : "") + " (" + (d.pedidoPor || "") + ", " + (d.pedidoFecha || "") + ")" };
+        var r = ingestPuntos(H, [{ datos:datos, geo:null }], "Seguimiento SLA");
+        var p = r.nuevos[0];
+        if(p){ nuevos.push(p); if(p.lat == null) sinGeo++; hechos.push({ d:d, id:p.id, nota: p.lat == null ? "Sin ubicación" : "" }); }
+      });
+      if(liberar.length) await BE.unassign(liberar);
+      if(nuevos.length) await BE.addPuntos(nuevos);
+      var when = new Date().toISOString();
+      for(var i = 0; i < hechos.length; i++){
+        await FB.updateDoc(FB.doc(s.db, "distribucion", hechos[i].d._id), { estado:"incorporado", incorporadoEl:when, incorporadoPor:state.me.nombre, puntoId:hechos[i].id, nota:hechos[i].nota });
+      }
+      addLog("Avisos del Seguimiento SLA", "", "", hechos.length, hechos.map(function(h){ return h.d.aviso; }).join(", "));
+      toast(hechos.length + (hechos.length === 1 ? " aviso incorporado" : " avisos incorporados") + (yaEstaban ? " · " + yaEstaban + " ya estaban en el mapa" : "") +
+        (liberar.length ? " (" + liberar.length + " liberados)" : "") + (sinGeo ? " · " + sinGeo + " sin ubicación" : ""), 7000);
+    }catch(e){ toast("No se pudieron incorporar: " + (e.code || e.message), 9000); }
+    SLA.busy = false; slaLater();
+  }
+  // Devuelve al Seguimiento SLA en qué quedó cada aviso incorporado (solo lo que cambió)
+  var slaDevT = null;
+  function slaDevolver(){ clearTimeout(slaDevT); slaDevT = setTimeout(slaDevolverYa, 1200); }
+  async function slaDevolverYa(){
+    var s = slaFB(); if(!s || !SLA.user || !state.ready || !state.ready.p) return;
+    for(var i = 0; i < SLA.docs.length; i++){
+      var d = SLA.docs[i];
+      if(d.estado === "pendiente" || !d.puntoId) continue;
+      var p = idx.get(d.puntoId); if(!p) continue;
+      var asig = p.insp && p.asigEn && p.asigEn > (d.incorporadoEl || ""), ins = asig ? inspById(p.insp) : null;
+      var q = asig ? { estado:"asignado", inspector: ins ? ins.nombre : "", plazo: p.plazo || "", asignadoEl: p.asigEn }
+                   : { estado:"incorporado", inspector:"", plazo:"", asignadoEl:"" };
+      if(d.estado === q.estado && (d.inspector || "") === q.inspector && (d.plazo || "") === q.plazo) continue;
+      try{ await window.FB.updateDoc(window.FB.doc(s.db, "distribucion", d._id), q); }catch(e){ console.warn("Seguimiento SLA", e); }
+    }
+  }
+
   // ---------- eventos ----------
   function togglePop(btn, pop, onOpen){
     btn.addEventListener("click", function(e){
@@ -2712,6 +2859,9 @@ var COMUNAS_GEO={"type":"FeatureCollection","features":[{"type":"Feature","prope
   function onAct(act, el){
     var id = el.getAttribute("data-id"), c = el.getAttribute("data-c"), k = el.getAttribute("data-k");
     switch(act){
+      case "slaIn": slaConectar(); break;
+      case "slaOut": window.FB.signOut(slaFB().auth); break;
+      case "slaInc": slaIncorporar(); break;
       case "comuna":
         var n = +c;
         setFocus(state.focus === n ? null : n, true);
@@ -2862,6 +3012,7 @@ var COMUNAS_GEO={"type":"FeatureCollection","features":[{"type":"Feature","prope
   function onInput(el){
     var k = el.getAttribute("data-in");
     switch(k){
+      case "slaSel": SLA.sel[el.getAttribute("data-k")] = el.checked; break;
       case "lyr": state.layers[el.getAttribute("data-k")] = el.checked; applyLayers(); break;
       case "show": state.show = el.value; applyVisibility(); break;
       case "soloSel": state.soloSel = el.checked; applyVisibility(); break;
@@ -2893,6 +3044,7 @@ var COMUNAS_GEO={"type":"FeatureCollection","features":[{"type":"Feature","prope
     document.getElementById("fInsp").addEventListener("change", function(e){ if(e.target.files[0]) handleInspFile(e.target.files[0]); e.target.value = ""; });
     togglePop(document.getElementById("btnDesc"), document.getElementById("descPop"), renderDescPop);
     togglePop(document.getElementById("btnUsers"), document.getElementById("usersPop"), renderPassPop);
+    togglePop(document.getElementById("btnSLA"), document.getElementById("slaPop"), slaRender);
     document.getElementById("btnSalir").addEventListener("click", function(){
       if(!BE) return;
       Promise.resolve(BE.logout()).catch(function(){}).then(function(){ location.reload(); });
