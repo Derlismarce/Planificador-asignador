@@ -890,7 +890,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
 
 <header>
   <h1>Planificador + Asignador</h1>
-  <span class="sub">v0.9.0</span> <span class="netflag off" id="netFlag">conectando…</span>
+  <span class="sub">v0.9.1</span> <span class="netflag off" id="netFlag">conectando…</span>
   <div class="modo-switch" id="tabs">
     <button data-tab="plani" class="on">Planificador</button>
     <button data-tab="asig">Asignador</button>
@@ -2783,6 +2783,7 @@ var COMUNAS_GEO={"type":"FeatureCollection","features":[{"type":"Feature","prope
             '<b>' + esc(d.aviso) + '</b> · ' + esc(d.direccion) + (d.comuna ? ' · ' + esc(d.comuna) : '') + '<br><span class="note">' + esc(d.prestacion) + '</span>' +
             '<br><span class="note">' + esc(d.motivo) + (d.obs ? ': ' + esc(d.obs) : '') + ' (' + esc(d.pedidoPor) + ', ' + esc(d.pedidoFecha) + ')' +
             (d.inspectorAnterior ? ' · antes: ' + esc(d.inspectorAnterior) : '') + '</span>' +
+            (d.auditoria ? '<br><span class="note" style="color:var(--text)">📝 ' + esc(d.auditoria) + '</span>' : '') +
             (d.geo ? '' : '<br><span class="note" style="color:var(--warn)">Sin ubicación: entra a la lista pero no al mapa</span>') + '</span></label>';
         });
         h += '<button class="btn sm primary" data-act="slaInc"' + (SLA.busy ? ' disabled' : '') + '>' + (SLA.busy ? 'Incorporando…' : 'Incorporar los marcados') + '</button>' +
@@ -2799,7 +2800,7 @@ var COMUNAS_GEO={"type":"FeatureCollection","features":[{"type":"Feature","prope
     var lista = slaPend().filter(function(d){ return SLA.sel[d._id] !== false; });
     if(!lista.length){ toast("No hay avisos marcados."); return; }
     SLA.busy = true; slaLater();
-    var H = ["PLANIFICACION","AVISO","INGRESO","DIRECCION","COMUNA","PRESTACION","RECLAMO","ORIGEN","INSPECTOR","PLAZO","Geocodificación","SEGUIMIENTO SLA"];
+    var H = ["PLANIFICACION","AVISO","INGRESO","DIRECCION","COMUNA","PRESTACION","RECLAMO","ORIGEN","INSPECTOR","PLAZO","Geocodificación","SEGUIMIENTO SLA","OBSERVACIONES AUDITORIA"];
     var hoy = fmtISO(isoToday()), nuevos = [], hechos = [], liberar = [], sinGeo = 0, yaEstaban = 0;
     try{
       lista.forEach(function(d){
@@ -2811,7 +2812,8 @@ var COMUNAS_GEO={"type":"FeatureCollection","features":[{"type":"Feature","prope
         }
         var datos = { PLANIFICACION:hoy, AVISO:d.aviso, INGRESO:d.fechaAviso || "", DIRECCION:d.direccion || "", COMUNA:d.comuna || "", PRESTACION:d.prestacion || "",
           RECLAMO:d.reclamo || "", ORIGEN:d.origen || "", INSPECTOR:"", PLAZO:"", "Geocodificación":d.geo || "",
-          "SEGUIMIENTO SLA": (d.motivo || "") + (d.obs ? ": " + d.obs : "") + " (" + (d.pedidoPor || "") + ", " + (d.pedidoFecha || "") + ")" };
+          "SEGUIMIENTO SLA": (d.motivo || "") + (d.obs ? ": " + d.obs : "") + " (" + (d.pedidoPor || "") + ", " + (d.pedidoFecha || "") + ")",
+          "OBSERVACIONES AUDITORIA": d.auditoria || "" };
         var r = ingestPuntos(H, [{ datos:datos, geo:null }], "Seguimiento SLA");
         var p = r.nuevos[0];
         if(p){ nuevos.push(p); if(p.lat == null) sinGeo++; hechos.push({ d:d, id:p.id, nota: p.lat == null ? "Sin ubicación" : "" }); }
